@@ -8,8 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] - ReleaseDate
 
+### Added
+- core/context: add `resolve().with_sender()` to get the responder address along with the response ([#194]).
+
 ### Changed
 
+- **BREAKING** core/context: dropping a request envelope received from the context without unpacking it yields `RequestError::Ignored` instead of `Failed` ([#194]).
 - **BREAKING** core/message: remove `Message::labels()` and the `_priv::metrics` reexport ([#191]).
 - core/context: use static keys for message metrics ([#191]).
 - telemeter: cache actor telemetry keys in the scope ([#191]).
@@ -26,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [#192]: https://github.com/elfo-rs/elfo/pull/192
 [#190]: https://github.com/elfo-rs/elfo/pull/190
 [#191]: https://github.com/elfo-rs/elfo/pull/191
+[#194]: https://github.com/elfo-rs/elfo/pull/194
 
 ## [0.2.0-alpha.21] - 2026-03-27
 ### Added
