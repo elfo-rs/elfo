@@ -5,8 +5,10 @@ use std::{
 };
 
 use futures::future::join_all;
+use parking_lot::Mutex;
 use tokio::{
     pin, select,
+    sync::oneshot,
     time::{sleep, timeout},
 };
 use tracing::{error, info, level_filters::LevelFilter, warn};
@@ -20,6 +22,7 @@ use crate::{
 };
 
 use crate::{
+    ActorGroup,
     actor::{Actor, ActorMeta, ActorStartInfo},
     actor_status::ActorStatus,
     addr::{Addr, GroupNo},
@@ -34,15 +37,14 @@ use crate::{
     scope::{Scope, ScopeGroupShared},
     signal::{Signal, SignalKind},
     subscription::SubscriptionManager,
-    topology::{SYSTEM_INIT_GROUP_NO, Topology},
+    topology::{SYSTEM_INIT_GROUP_NAME, SYSTEM_INIT_GROUP_NO, Topology},
     tracing::TraceId,
 };
 
-const INIT_GROUP_NAME: &str = "system.init";
-
 type Result<T, E = StartError> = std::result::Result<T, E>;
+type InitContext = Context<Config>;
 
-async fn start_entrypoints(ctx: &Context, topology: &Topology, is_check_only: bool) -> Result<()> {
+async fn start_entrypoints(ctx: &InitContext, topology: &Topology, is_check_only: bool) -> Result<()> {
     let futures = topology
         .locals()
         .filter(|group| group.is_entrypoint)
@@ -135,8 +137,8 @@ pub async fn try_start(topology: Topology) -> Result<()> {
 pub async fn check_only(topology: Topology) -> Result<()> {
     check_messages_uniqueness()?;
 
-    // The logger is not supposed to be initialized in this mode, so we do not wait
-    // for it before exiting.
+    // The logger is not supposed to be initialized in this mode, so we do not
+    // wait for it before exiting.
     do_start(topology, true, |ctx, topology| {
         terminate(ctx, topology, TerminateReason::Unknown)
     })
@@ -154,7 +156,7 @@ pub fn check_messages_uniqueness() -> Result<()> {
         let errors = duplicates
             .into_iter()
             .map(|(protocol, name)| StartGroupError {
-                group: INIT_GROUP_NAME.into(),
+                group: SYSTEM_INIT_GROUP_NAME.into(),
                 reason: format!("message `{protocol}/{name}` is defined several times"),
             })
             .collect();
@@ -164,51 +166,82 @@ pub fn check_messages_uniqueness() -> Result<()> {
 }
 
 #[doc(hidden)]
-pub async fn do_start<F: Future>(
+pub async fn do_start<F>(
     topology: Topology,
     is_check_only: bool,
-    and_then: impl FnOnce(Context, Topology) -> F,
-) -> Result<F::Output> {
+    and_then: impl Send + 'static + FnOnce(InitContext, Topology) -> F,
+) -> Result<F::Output>
+where
+    F: Send + Future<Output: Send> + 'static,
+{
     instant_clock_calibration();
 
-    let group_no = GroupNo::new(SYSTEM_INIT_GROUP_NO, topology.launch_id()).unwrap();
-    let entry = topology.book.vacant_entry(group_no);
-    let addr = entry.addr();
-    let ctx = Context::new(topology.book.clone(), Demux::default());
+    let (rtx, rrx) = oneshot::channel();
+    let rtx = Arc::new(Mutex::new(Some(rtx)));
+    let and_then = Arc::new(Mutex::new(Some(and_then)));
 
+    let init_topology = topology.clone();
+    let blueprint = ActorGroup::new().config::<Config>().exec(move |ctx| {
+        let topology = init_topology.clone();
+        let rtx = Arc::clone(&rtx);
+        let and_then = Arc::clone(&and_then);
+
+        let rtx = rtx
+            .lock()
+            .take()
+            .unwrap_or_else(|| panic!("{SYSTEM_INIT_GROUP_NAME} must be started only once"));
+        let and_then = and_then.lock().take().unwrap();
+
+        async move {
+            let result: Result<F::Output> = async {
+                start_entrypoints(&ctx, &topology, is_check_only).await?;
+                Ok(and_then(ctx, topology).await)
+            }
+            .await;
+
+            _ = rtx.send(result);
+        }
+    });
+    let addr = topology.mount_init(blueprint);
+
+    start_init(&topology, addr).await?;
+
+    match rrx.await {
+        Ok(r) => r,
+        Err(..) => Err(StartError::single(
+            SYSTEM_INIT_GROUP_NAME.into(),
+            format!("{SYSTEM_INIT_GROUP_NAME} terminated unexpectedly"),
+        )),
+    }
+}
+
+async fn start_init(topology: &Topology, init_addr: Addr) -> Result<()> {
     let meta = Arc::new(ActorMeta {
-        group: INIT_GROUP_NAME.into(),
-        key: "_".into(), // Just like `Singleton`.
+        group: SYSTEM_INIT_GROUP_NAME.into(),
+        key: "_".into(),
     });
 
-    // XXX: create a real group.
-    let actor = Actor::new(
-        meta.clone(),
-        addr,
-        &<_>::default(),
-        <_>::default(),
-        Arc::new(SubscriptionManager::new(ctx.clone())),
-    );
+    let scope_shared = Arc::new(ScopeGroupShared::new(
+        topology.node_no(),
+        topology.launch_id(),
+        init_addr,
+    ));
 
-    let scope_shared = ScopeGroupShared::new(topology.node_no(), topology.launch_id(), addr);
-    let mut config = SystemConfig::default();
-    config.logging.max_level = LevelFilter::INFO;
-    scope_shared.configure(&config);
-
-    let scope = Scope::new(TraceId::generate(), addr, meta, Arc::new(scope_shared));
-    scope.clone().sync_within(|| actor.on_start()); // need to emit initial metrics
-    entry.insert(Object::new(addr, actor));
-
-    // It must be called after `entry.insert()`.
-    let ctx = ctx
-        .with_addr(addr)
-        .with_start_info(ActorStartInfo::on_group_mounted());
-
-    let init = async move {
-        start_entrypoints(&ctx, &topology, is_check_only).await?;
-        Ok(and_then(ctx, topology).await)
-    };
-    scope.within(init).await
+    let ctx = Context::new(topology.book.clone(), Demux::default());
+    Scope::new(TraceId::generate(), Addr::NULL, meta, scope_shared)
+        .within(ctx.send_to(
+            init_addr,
+            UpdateConfig {
+                config: Default::default(),
+            },
+        ))
+        .await
+        .map_err(|_| {
+            StartError::single(
+                SYSTEM_INIT_GROUP_NAME.into(),
+                "cannot deliver initial config to system.init".into(),
+            )
+        })
 }
 
 #[message]
@@ -217,11 +250,33 @@ struct TerminateSystem(TerminateReason);
 #[message]
 struct CheckMemoryUsageTick;
 
-// TODO: make these values configurable.
-const SEND_CLOSING_TERMINATE_AFTER: Duration = Duration::from_secs(25);
-const STOP_GROUP_TERMINATION_AFTER: Duration = Duration::from_secs(35);
+#[derive(Debug, serde::Deserialize)]
+#[non_exhaustive]
+pub struct Config {
+    #[serde(default = "default_send_closing_terminate_after")]
+    pub send_closing_terminate_after: Duration,
+    #[serde(default = "default_stop_group_termination_after")]
+    pub stop_group_termination_after: Duration,
+}
 
-async fn exec(mut ctx: Context, topology: Topology) {
+fn default_send_closing_terminate_after() -> Duration {
+    Duration::from_secs(25)
+}
+
+fn default_stop_group_termination_after() -> Duration {
+    Duration::from_secs(35)
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            send_closing_terminate_after: default_send_closing_terminate_after(),
+            stop_group_termination_after: default_stop_group_termination_after(),
+        }
+    }
+}
+
+async fn exec(mut ctx: Context<Config>, topology: Topology) {
     emit_start_time();
 
     ctx.attach(Signal::new(
@@ -294,7 +349,7 @@ async fn exec(mut ctx: Context, topology: Topology) {
 
     ctx.set_status(ActorStatus::TERMINATING);
 
-    let termination = terminate(ctx.pruned(), topology, terminate_reason);
+    let termination = terminate(ctx.clone(), topology, terminate_reason);
     pin!(termination);
 
     loop {
@@ -318,7 +373,7 @@ async fn exec(mut ctx: Context, topology: Topology) {
     }
 }
 
-async fn terminate(ctx: Context, topology: Topology, reason: TerminateReason) {
+async fn terminate(ctx: InitContext, topology: Topology, reason: TerminateReason) {
     let mut stop_order_list = topology
         .locals()
         .map(|group| group.stop_order)
@@ -334,7 +389,7 @@ async fn terminate(ctx: Context, topology: Topology, reason: TerminateReason) {
 }
 
 async fn terminate_groups(
-    ctx: &Context,
+    ctx: &InitContext,
     topology: &Topology,
     stop_order: i8,
     reason: TerminateReason,
@@ -356,7 +411,7 @@ async fn terminate_groups(
 }
 
 async fn terminate_group(
-    ctx: &Context,
+    ctx: &InitContext,
     addr: Addr,
     name: String,
     started_at: Instant,
@@ -367,9 +422,12 @@ async fn terminate_group(
     info!(group = %name, "sending polite Terminate");
     let fut = ctx.send_to(addr, Terminate::default().with_reason(reason));
 
-    if timeout(SEND_CLOSING_TERMINATE_AFTER, fut).await.is_ok() {
+    let send_closing_terminate_after = ctx.config().send_closing_terminate_after;
+    let stop_group_termination_after = ctx.config().stop_group_termination_after;
+
+    if timeout(send_closing_terminate_after, fut).await.is_ok() {
         let elapsed = started_at.elapsed();
-        if let Some(delta) = SEND_CLOSING_TERMINATE_AFTER.checked_sub(elapsed) {
+        if let Some(delta) = send_closing_terminate_after.checked_sub(elapsed) {
             sleep(delta).await;
         }
     } else {
@@ -385,9 +443,9 @@ async fn terminate_group(
     );
     let fut = ctx.send_to(addr, Terminate::closing());
 
-    if timeout(STOP_GROUP_TERMINATION_AFTER, fut).await.is_ok() {
+    if timeout(stop_group_termination_after, fut).await.is_ok() {
         let elapsed = started_at.elapsed();
-        if let Some(delta) = STOP_GROUP_TERMINATION_AFTER.checked_sub(elapsed) {
+        if let Some(delta) = stop_group_termination_after.checked_sub(elapsed) {
             sleep(delta).await;
         }
     } else {
@@ -401,7 +459,7 @@ async fn terminate_group(
     );
 }
 
-async fn watch_group(ctx: &Context, addr: Addr, name: String, started_at: Instant) {
+async fn watch_group(ctx: &InitContext, addr: Addr, name: String, started_at: Instant) {
     ctx.finished(addr).await;
 
     info!(
