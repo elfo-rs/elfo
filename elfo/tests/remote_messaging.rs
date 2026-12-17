@@ -385,7 +385,7 @@ fn discovery_predefined_changed() {
         ));
         consumers.mount(simple_consumer());
 
-        Ok(elfo::_priv::do_start(topology, false, |ctx, _| async move {
+        Ok(elfo::_priv::do_start(topology, false, move |ctx, _| async move {
             while let Some(new_port) = switch_rx.recv().await {
                 debug!("switching to port {new_port}");
 
@@ -471,7 +471,7 @@ fn listen_changed() {
             ));
             producers.mount(simple_producer());
 
-            Ok(elfo::_priv::do_start(topology, false, |ctx, _| async move {
+            Ok(elfo::_priv::do_start(topology, false, move |ctx, _| async move {
                 while let Some(new_port) = switch_rx.recv().await {
                     debug!("switching to port {new_port}");
 

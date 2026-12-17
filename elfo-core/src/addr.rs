@@ -261,7 +261,6 @@ impl Addr {
         GroupNo::from_bits((self.0 >> GROUP_NO_SHIFT) as u8)
     }
 
-    #[cfg(feature = "network")]
     pub(crate) fn node_no_group_no(self) -> u32 {
         (self.0 >> GROUP_NO_SHIFT) as u32
     }
