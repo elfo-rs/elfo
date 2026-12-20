@@ -93,7 +93,7 @@ fn failed_response_decoding_completes_request() {
             },
         ));
         requesters.mount(ActorGroup::new().exec(requester));
-        Ok(elfo::_priv::do_start(topology, false, |ctx, _| async move {
+        Ok(elfo::_priv::do_start(topology, false, move |ctx, _| async move {
             ctx.request_to(requester_addr, RunTest)
                 .resolve()
                 .await

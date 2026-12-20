@@ -150,7 +150,7 @@ fn simple() {
         let notify = Arc::new(Notify::new());
         consumers.mount(consumer(notify.clone()));
 
-        Ok(elfo::_priv::do_start(topology, false, |_, _| async move {
+        Ok(elfo::_priv::do_start(topology, false, move |_, _| async move {
             notify.notified().await;
         })
         .await?)
@@ -285,7 +285,7 @@ fn remote_actor_terminates_without_waiting_for_response() {
         let notify = Arc::new(Notify::new());
         consumers.mount(server(notify.clone()));
 
-        Ok(elfo::_priv::do_start(topology, false, |_, _| async move {
+        Ok(elfo::_priv::do_start(topology, false, move |_, _| async move {
             notify.notified().await;
         })
         .await?)
@@ -314,7 +314,7 @@ fn remote_actor_terminates_without_waiting_for_response() {
         let notify = Arc::new(Notify::new());
         producers.mount(client(notify.clone()));
 
-        Ok(elfo::_priv::do_start(topology, false, |_, _| async move {
+        Ok(elfo::_priv::do_start(topology, false, move |_, _| async move {
             notify.notified().await;
         })
         .await?)

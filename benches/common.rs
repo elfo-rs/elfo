@@ -93,7 +93,7 @@ where
     rt.block_on(elfo::_priv::do_start(
         topology,
         false,
-        |ctx, _| async move { ctx.request_to(testee_addr, Start).resolve().await.unwrap() },
+        move |ctx, _| async move { ctx.request_to(testee_addr, Start).resolve().await.unwrap() },
     ))
     .unwrap()
 }

@@ -19,14 +19,17 @@ name = "rate_limiter"
 harness = false
 
 [features]
-test-util = []
+test-util = ["dep:pin-project"]
 
 [dependencies]
 quanta = "0.12"
 crossbeam-utils = "0.8"
 
+pin-project = { workspace = true, optional = true }
+
 [dev-dependencies]
 criterion.workspace = true
+pin-project.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

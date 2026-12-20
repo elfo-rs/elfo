@@ -11,7 +11,7 @@ use tokio::{
     sync::oneshot,
     time::{sleep, timeout},
 };
-use tracing::{error, info, level_filters::LevelFilter, warn};
+use tracing::{error, info, warn};
 
 use elfo_utils::time::Instant;
 
@@ -23,21 +23,18 @@ use crate::{
 
 use crate::{
     ActorGroup,
-    actor::{Actor, ActorMeta, ActorStartInfo},
+    actor::ActorMeta,
     actor_status::ActorStatus,
-    addr::{Addr, GroupNo},
-    config::SystemConfig,
+    addr::Addr,
     context::Context,
     demux::Demux,
     errors::{RequestError, StartError, StartGroupError},
     message,
     messages::{StartEntrypoint, Terminate, TerminateReason, UpdateConfig},
     msg,
-    object::Object,
     scope::{Scope, ScopeGroupShared},
     signal::{Signal, SignalKind},
-    subscription::SubscriptionManager,
-    topology::{SYSTEM_INIT_GROUP_NAME, SYSTEM_INIT_GROUP_NO, Topology},
+    topology::{SYSTEM_INIT_GROUP_NAME, Topology},
     tracing::TraceId,
 };
 
@@ -250,6 +247,10 @@ struct TerminateSystem(TerminateReason);
 #[message]
 struct CheckMemoryUsageTick;
 
+/// Configuration for the `system.init` actor.
+///
+/// Controls actor-group termination and periodic memory usage checks.
+/// Memory-related settings are used only on Linux.
 #[derive(Debug, serde::Deserialize)]
 #[non_exhaustive]
 pub struct Config {
@@ -299,6 +300,17 @@ impl Default for Config {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn create_memory_tracker(config: &Config) -> Option<MemoryTracker> {
+    match MemoryTracker::new(config.max_memory_usage_ratio) {
+        Ok(tracker) => Some(tracker),
+        Err(err) => {
+            warn!(error = %err, "memory tracker is unavailable, disabled");
+            None
+        }
+    }
+}
+
 async fn exec(mut ctx: Context<Config>, topology: Topology) {
     emit_start_time();
 
@@ -316,18 +328,13 @@ async fn exec(mut ctx: Context<Config>, topology: Topology) {
     ));
 
     #[cfg(target_os = "linux")]
-    let memory_tracker = {
-        match MemoryTracker::new(ctx.config().max_memory_usage_ratio) {
-            Ok(tracker) => {
-                ctx.attach(Interval::new(CheckMemoryUsageTick))
-                    .start(ctx.config().check_memory_usage_interval);
-                Some(tracker)
-            }
-            Err(err) => {
-                warn!(error = %err, "memory tracker is unavailable, disabled");
-                None
-            }
+    let (mut memory_tracker, memory_check_interval) = {
+        let interval = ctx.attach(Interval::new(CheckMemoryUsageTick));
+        let tracker = create_memory_tracker(ctx.config());
+        if tracker.is_some() {
+            interval.start(ctx.config().check_memory_usage_interval);
         }
+        (tracker, interval)
     };
 
     let mut oom_prevented = false;
@@ -340,6 +347,20 @@ async fn exec(mut ctx: Context<Config>, topology: Topology) {
                 break;
             }
         });
+
+        #[cfg(target_os = "linux")]
+        if envelope.is::<crate::messages::ConfigUpdated>() {
+            let was_enabled = memory_tracker.is_some();
+            memory_tracker = create_memory_tracker(ctx.config());
+            if memory_tracker.is_some() {
+                let period = ctx.config().check_memory_usage_interval;
+                if was_enabled {
+                    memory_check_interval.set_period(period);
+                } else {
+                    memory_check_interval.start(period);
+                }
+            }
+        }
 
         #[cfg(target_os = "linux")]
         if envelope.is::<CheckMemoryUsageTick>() {
@@ -513,10 +534,16 @@ fn emit_start_time() {
 mod tests {
     use super::*;
 
+    use elfo_utils::time::{InstantMock, with_instant_mock_async};
     use serde::Deserialize;
     use tokio::sync::mpsc;
 
     use crate::{ActorGroup, ActorStatusKind, TerminationPolicy, config::AnyConfig};
+
+    async fn sleep(mock: &InstantMock, dur: Duration) {
+        mock.advance(dur);
+        tokio::time::sleep(dur).await;
+    }
 
     fn config(secs: u64) -> AnyConfig {
         AnyConfig::deserialize(toml::toml! {
@@ -555,51 +582,61 @@ mod tests {
         test_group.mount(group);
 
         let started_at = tokio::time::Instant::now();
-        timeout(
+        let closed_at = timeout(
             Duration::from_secs(5),
-            do_start(topology, false, move |ctx, topology| async move {
-                let init_addr = topology
-                    .locals()
-                    .find(|group| group.is_init())
-                    .expect("missing init group")
-                    .addr;
-                let updater_ctx = ctx.clone();
-                let updater = async move {
-                    while updater_ctx.status_kind().is_initializing() {
-                        tokio::task::yield_now().await;
-                    }
-                    assert_eq!(updater_ctx.status_kind(), ActorStatusKind::Normal);
+            do_start(topology, false, move |ctx, topology| {
+                with_instant_mock_async(move |mock| async move {
+                    let init_addr = topology
+                        .locals()
+                        .find(|group| group.is_init())
+                        .expect("missing init group")
+                        .addr;
+                    let updater_ctx = ctx.clone();
+                    let updater = async move {
+                        while updater_ctx.status_kind().is_initializing() {
+                            tokio::task::yield_now().await;
+                        }
+                        assert_eq!(updater_ctx.status_kind(), ActorStatusKind::Normal);
 
-                    updater_ctx
-                        .send_to(test_addr, UpdateConfig::new(AnyConfig::default()))
-                        .await
-                        .expect("failed to start test group");
-                    updater_ctx
-                        .send_to(
-                            init_addr,
-                            UpdateConfig::new(config(SEND_CLOSING_AFTER.as_secs())),
-                        )
-                        .await
-                        .expect("failed to update init config");
+                        updater_ctx
+                            .send_to(test_addr, UpdateConfig::new(AnyConfig::default()))
+                            .await
+                            .expect("failed to start test group");
+                        updater_ctx
+                            .send_to(
+                                init_addr,
+                                UpdateConfig::new(config(SEND_CLOSING_AFTER.as_secs())),
+                            )
+                            .await
+                            .expect("failed to update init config");
 
-                    updater_ctx
-                        .try_send_to(
-                            updater_ctx.addr(),
-                            TerminateSystem(TerminateReason::Signal(SignalKind::UnixTerminate)),
-                        )
-                        .expect("failed to send terminate message");
-                };
-                tokio::join!(exec(ctx, topology), updater);
+                        updater_ctx
+                            .try_send_to(
+                                updater_ctx.addr(),
+                                TerminateSystem(TerminateReason::Signal(SignalKind::UnixTerminate)),
+                            )
+                            .expect("failed to send terminate message");
+                    };
+                    let advance_time = async {
+                        rx.recv().await.expect("missing polite Terminate");
+                        sleep(&mock, SEND_CLOSING_AFTER).await;
+
+                        let closed_at = rx.recv().await.expect("mailbox was not closed");
+                        let remaining = STOP_GROUP_AFTER - SEND_CLOSING_AFTER;
+                        sleep(&mock, remaining).await;
+                        closed_at
+                    };
+                    let (_, _, closed_at) = tokio::join!(exec(ctx, topology), updater, advance_time);
+                    closed_at
+                })
             }),
         )
         .await
         .expect("updated termination timeouts were not applied")
         .expect("cannot start");
 
-        rx.recv().await.expect("missing polite Terminate");
-        let closed_at = rx.recv().await.expect("mailbox was not closed");
-        assert!(closed_at.duration_since(started_at) >= SEND_CLOSING_AFTER);
-        assert!(started_at.elapsed() >= STOP_GROUP_AFTER);
+        assert_eq!(closed_at.duration_since(started_at), SEND_CLOSING_AFTER);
+        assert_eq!(started_at.elapsed(), STOP_GROUP_AFTER);
     }
 
     #[tokio::test]
