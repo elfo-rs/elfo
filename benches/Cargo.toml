@@ -10,6 +10,9 @@ edition.workspace = true
 readme.workspace = true
 rust-version.workspace = true
 
+# Benchmarks don't expose a public library API.
+[lints]
+
 [dev-dependencies]
 elfo = { path = "../elfo", features = ["full"] }
 elfo-utils = { version = "0.2.7", path = "../elfo-utils" }
