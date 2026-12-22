@@ -3,8 +3,7 @@
 //! The basic idea is that we want to adjust the amount of traffic local actor
 //! sends to a remote actor according to it's processing rate. This is important
 //! for two reasons:
-//!  1. Avoid overwhelming slow remote actor with lots of messages from a fast
-//!     local actor
+//!  1. Avoid overwhelming slow remote actor with lots of messages from a fast local actor
 //!  2. Avoid network congestion
 //!
 //! This is implemented through maintaining two "windows": one for the sender
