@@ -324,13 +324,15 @@ where
             },
         ));
         requesters.mount(requester_blueprint(requester));
-        Ok(elfo::_priv::do_start(topology, false, move |ctx, _| async move {
-            ctx.request_to(requester_addr, RunTest)
-                .resolve()
-                .await
-                .expect("remote requester failed to complete the test");
-        })
-        .await?)
+        Ok(
+            elfo::_priv::do_start(topology, false, move |ctx, _| async move {
+                ctx.request_to(requester_addr, RunTest)
+                    .resolve()
+                    .await
+                    .expect("remote requester failed to complete the test");
+            })
+            .await?,
+        )
     });
     sim.run().expect("remote topology failed");
 }

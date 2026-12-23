@@ -91,8 +91,13 @@ pub use mock::{InstantMock, with_instant_mock, with_instant_mock_async};
 
 #[cfg(any(test, feature = "test-util"))]
 mod mock {
-    use std::{cell::RefCell, mem::take, task::{Poll, Context}, pin::Pin};
     use pin_project::pin_project;
+    use std::{
+        cell::RefCell,
+        mem::take,
+        pin::Pin,
+        task::{Context, Poll},
+    };
 
     use super::*;
 
@@ -133,7 +138,8 @@ mod mock {
         WithInstantMock {
             clock: Some(clock),
             future: f(mock),
-        }.await
+        }
+        .await
     }
 
     /// Mocks `Instant`, see [`InstantMock`].

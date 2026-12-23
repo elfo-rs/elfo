@@ -41,7 +41,11 @@ use crate::{
 type Result<T, E = StartError> = std::result::Result<T, E>;
 type InitContext = Context<Config>;
 
-async fn start_entrypoints(ctx: &InitContext, topology: &Topology, is_check_only: bool) -> Result<()> {
+async fn start_entrypoints(
+    ctx: &InitContext,
+    topology: &Topology,
+    is_check_only: bool,
+) -> Result<()> {
     let futures = topology
         .locals()
         .filter(|group| group.is_entrypoint)
@@ -626,7 +630,8 @@ mod tests {
                         sleep(&mock, remaining).await;
                         closed_at
                     };
-                    let (_, _, closed_at) = tokio::join!(exec(ctx, topology), updater, advance_time);
+                    let (_, _, closed_at) =
+                        tokio::join!(exec(ctx, topology), updater, advance_time);
                     closed_at
                 })
             }),
