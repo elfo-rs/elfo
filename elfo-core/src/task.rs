@@ -11,12 +11,12 @@ use crate::scope::{self, Scope};
 /// This is a wrapper based on [`tokio::task::Builder`].
 ///
 /// Features:
-/// * Spawning tasks inside a given scope (or the current scope by default). It
-///   means that logs/metrics/dumps will be associated with specific actor, that
-///   is especially useful for blocking tasks (e.g. for I/O operations).
-/// * Sets the task name according to the scope in order to make it easier to
-///   identify such tasks in `tokio-console`. It requires `--cfg tokio_unstable`
-///   and the `tokio-tracing` feature to be enabled.
+/// * Spawning tasks inside a given scope (or the current scope by default). It means that
+///   logs/metrics/dumps will be associated with specific actor, that is especially useful for
+///   blocking tasks (e.g. for I/O operations).
+/// * Sets the task name according to the scope in order to make it easier to identify such tasks in
+///   `tokio-console`. It requires `--cfg tokio_unstable` and the `tokio-tracing` feature to be
+///   enabled.
 ///
 /// Note: this is an unstable API.
 ///

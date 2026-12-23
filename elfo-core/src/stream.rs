@@ -39,8 +39,7 @@ use crate::{
 ///
 /// # Tracing
 ///
-/// * If the stream created using [`Stream::from_futures03()`], every message
-///   starts a new trace.
+/// * If the stream created using [`Stream::from_futures03()`], every message starts a new trace.
 /// * If created using [`Stream::once()`], the current trace is preserved.
 /// * If created using [`Stream::generate()`], the current trace is preserved.
 ///

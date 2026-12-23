@@ -106,8 +106,7 @@ pub fn new() -> (Blueprint, ScopeFilter, CaptureLayer) {
 /// Initializes `tracing` subscriber and returns a blueprint.
 ///
 /// It install a subscriber with following layers:
-/// * [`EnvFilter`], if `RUST_LOG` is set and the `env-filter` feature is
-///   enabled (it's by default).
+/// * [`EnvFilter`], if `RUST_LOG` is set and the `env-filter` feature is enabled (it's by default).
 /// * [`ScopeFilter`] to filter events based on [elfo configuration].
 /// * [`CaptureLayer`] to send events to the logger actor.
 ///

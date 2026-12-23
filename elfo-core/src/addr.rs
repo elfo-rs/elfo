@@ -133,8 +133,8 @@ impl GroupNo {
 /// * Actors in different nodes have different address spaces.
 /// * Actors in different groups have different address spaces.
 /// * An address includes the version number to guard against the [ABA] problem.
-/// * An address is randomized between restarts of the same node if the
-///   `network` feature is enabled.
+/// * An address is randomized between restarts of the same node if the `network` feature is
+///   enabled.
 ///
 /// # Using addresses in messages
 ///

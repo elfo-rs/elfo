@@ -15,10 +15,9 @@
 //! # Supported budgets
 //!
 //! Elfo supports two kinds of budgeting for actors:
-//! * by time: the actor yields to the executor after a certain amount of time,
-//!   5ms by default.
-//! * by count: the actor yields to the executor after a certain number of
-//!   [`consume_budget()`] calls, 64 by default.
+//! * by time: the actor yields to the executor after a certain amount of time, 5ms by default.
+//! * by count: the actor yields to the executor after a certain number of [`consume_budget()`]
+//!   calls, 64 by default.
 //!
 //! A used kind is determined by the presence of telemetry. It's a controversial
 //! decision, but the reason is that telemetry requires fast time source

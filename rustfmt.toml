@@ -4,3 +4,4 @@ imports_granularity = "Crate"
 normalize_comments = true
 reorder_impl_items = true
 wrap_comments = true
+comment_width = 100

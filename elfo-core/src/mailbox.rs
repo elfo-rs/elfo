@@ -91,11 +91,10 @@ pub(crate) type Link = Links<EnvelopeHeader>;
 assert_not_impl_any!(EnvelopeHeader: Unpin);
 
 // SAFETY:
-// * `EnvelopeHeader` is pinned in memory while it is in the queue, the only way
-//   to access inserted `EnvelopeHeader` is by using the `dequeue_unchecked()`
-//   method.
-// * `EnvelopeHeader` cannot be deallocated without prunning the queue, which is
-//   done also by calling `dequeue_unchecked()` method multiple times.
+// * `EnvelopeHeader` is pinned in memory while it is in the queue, the only way to access inserted
+//   `EnvelopeHeader` is by using the `dequeue_unchecked()` method.
+// * `EnvelopeHeader` cannot be deallocated without prunning the queue, which is done also by
+//   calling `dequeue_unchecked()` method multiple times.
 // * `EnvelopeHeader` doesn't implement `Unpin` (checked statically above).
 unsafe impl Linked<Link> for EnvelopeHeader {
     // It would be nice to enforce pinning here by using `Pin<Envelope>`.
