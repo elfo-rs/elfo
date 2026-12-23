@@ -30,6 +30,8 @@ impl NodeMap {
             launch_id: topology.launch_id(),
             groups: topology
                 .locals()
+                // Connecting inits have no sense?
+                .filter(|g| !g.is_init())
                 .map(|group| {
                     let interests = topology
                         .connections()

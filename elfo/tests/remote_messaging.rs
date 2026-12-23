@@ -150,10 +150,12 @@ fn simple() {
         let notify = Arc::new(Notify::new());
         consumers.mount(consumer(notify.clone()));
 
-        Ok(elfo::_priv::do_start(topology, false, |_, _| async move {
-            notify.notified().await;
-        })
-        .await?)
+        Ok(
+            elfo::_priv::do_start(topology, false, move |_, _| async move {
+                notify.notified().await;
+            })
+            .await?,
+        )
     });
 
     sim.run().unwrap();
@@ -285,10 +287,12 @@ fn remote_actor_terminates_without_waiting_for_response() {
         let notify = Arc::new(Notify::new());
         consumers.mount(server(notify.clone()));
 
-        Ok(elfo::_priv::do_start(topology, false, |_, _| async move {
-            notify.notified().await;
-        })
-        .await?)
+        Ok(
+            elfo::_priv::do_start(topology, false, move |_, _| async move {
+                notify.notified().await;
+            })
+            .await?,
+        )
     });
 
     sim.client("client", async {
@@ -314,10 +318,12 @@ fn remote_actor_terminates_without_waiting_for_response() {
         let notify = Arc::new(Notify::new());
         producers.mount(client(notify.clone()));
 
-        Ok(elfo::_priv::do_start(topology, false, |_, _| async move {
-            notify.notified().await;
-        })
-        .await?)
+        Ok(
+            elfo::_priv::do_start(topology, false, move |_, _| async move {
+                notify.notified().await;
+            })
+            .await?,
+        )
     });
 
     sim.run().unwrap();
@@ -385,21 +391,25 @@ fn discovery_predefined_changed() {
         ));
         consumers.mount(simple_consumer());
 
-        Ok(elfo::_priv::do_start(topology, false, |ctx, _| async move {
-            while let Some(new_port) = switch_rx.recv().await {
-                debug!("switching to port {new_port}");
+        Ok(
+            elfo::_priv::do_start(topology, false, move |ctx, _| async move {
+                while let Some(new_port) = switch_rx.recv().await {
+                    debug!("switching to port {new_port}");
 
-                let new_config = client_config(new_port);
-                let network_config = new_config.get("system").and_then(|v| v.get("network"));
+                    let new_config = client_config(new_port);
+                    let network_config = new_config.get("system").and_then(|v| v.get("network"));
 
-                ctx.try_send_to(
-                    network_addr,
-                    UpdateConfig::new(<_>::deserialize(network_config.unwrap().clone()).unwrap()),
-                )
-                .unwrap();
-            }
-        })
-        .await?)
+                    ctx.try_send_to(
+                        network_addr,
+                        UpdateConfig::new(
+                            <_>::deserialize(network_config.unwrap().clone()).unwrap(),
+                        ),
+                    )
+                    .unwrap();
+                }
+            })
+            .await?,
+        )
     });
 
     let mut steps = 5;
@@ -471,23 +481,26 @@ fn listen_changed() {
             ));
             producers.mount(simple_producer());
 
-            Ok(elfo::_priv::do_start(topology, false, |ctx, _| async move {
-                while let Some(new_port) = switch_rx.recv().await {
-                    debug!("switching to port {new_port}");
+            Ok(
+                elfo::_priv::do_start(topology, false, move |ctx, _| async move {
+                    while let Some(new_port) = switch_rx.recv().await {
+                        debug!("switching to port {new_port}");
 
-                    let new_config = server_config(new_port);
-                    let network_config = new_config.get("system").and_then(|v| v.get("network"));
+                        let new_config = server_config(new_port);
+                        let network_config =
+                            new_config.get("system").and_then(|v| v.get("network"));
 
-                    ctx.try_send_to(
-                        network_addr,
-                        UpdateConfig::new(
-                            <_>::deserialize(network_config.unwrap().clone()).unwrap(),
-                        ),
-                    )
-                    .unwrap();
-                }
-            })
-            .await?)
+                        ctx.try_send_to(
+                            network_addr,
+                            UpdateConfig::new(
+                                <_>::deserialize(network_config.unwrap().clone()).unwrap(),
+                            ),
+                        )
+                        .unwrap();
+                    }
+                })
+                .await?,
+            )
         }
     });
 

@@ -87,16 +87,59 @@ fn with_clock<R>(f: impl FnOnce(&Clock) -> R) -> R {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-pub use mock::{InstantMock, with_instant_mock};
+pub use mock::{InstantMock, with_instant_mock, with_instant_mock_async};
 
 #[cfg(any(test, feature = "test-util"))]
 mod mock {
-    use std::cell::RefCell;
+    use pin_project::pin_project;
+    use std::{
+        cell::RefCell,
+        mem::take,
+        pin::Pin,
+        task::{Context, Poll},
+    };
 
     use super::*;
 
     thread_local! {
         pub(super) static CLOCK: RefCell<Option<Clock>> = const { RefCell::new(None) };
+    }
+
+    #[pin_project]
+    struct WithInstantMock<F> {
+        clock: Option<Clock>,
+        #[pin]
+        future: F,
+    }
+
+    impl<F: Future> Future for WithInstantMock<F> {
+        type Output = F::Output;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let inner = self.project();
+
+            CLOCK.with(|c| *c.borrow_mut() = take(inner.clock));
+            let result = Future::poll(inner.future, cx);
+            *inner.clock = CLOCK.with(|c| take(&mut *c.borrow_mut()));
+
+            result
+        }
+    }
+
+    /// Same as [`with_instant_mock`], but async.
+    pub async fn with_instant_mock_async<Fut, F>(f: F) -> Fut::Output
+    where
+        F: FnOnce(InstantMock) -> Fut,
+        Fut: Future,
+    {
+        let (clock, mock) = Clock::mock();
+        let mock = InstantMock(mock);
+
+        WithInstantMock {
+            clock: Some(clock),
+            future: f(mock),
+        }
+        .await
     }
 
     /// Mocks `Instant`, see [`InstantMock`].

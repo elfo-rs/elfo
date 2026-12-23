@@ -93,13 +93,15 @@ fn failed_response_decoding_completes_request() {
             },
         ));
         requesters.mount(ActorGroup::new().exec(requester));
-        Ok(elfo::_priv::do_start(topology, false, |ctx, _| async move {
-            ctx.request_to(requester_addr, RunTest)
-                .resolve()
-                .await
-                .expect("requester failed to complete the test");
-        })
-        .await?)
+        Ok(
+            elfo::_priv::do_start(topology, false, move |ctx, _| async move {
+                ctx.request_to(requester_addr, RunTest)
+                    .resolve()
+                    .await
+                    .expect("requester failed to complete the test");
+            })
+            .await?,
+        )
     });
     sim.run().unwrap();
 }

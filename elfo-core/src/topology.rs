@@ -17,6 +17,7 @@ use crate::{
 };
 
 pub(crate) const SYSTEM_INIT_GROUP_NO: u8 = 1;
+pub(crate) const SYSTEM_INIT_GROUP_NAME: &str = "system.init";
 
 /// The topology defines local and remote groups, and routes between them.
 #[derive(Clone)]
@@ -58,6 +59,13 @@ pub struct LocalActorGroup {
     pub is_entrypoint: bool,
     pub is_mounted: bool,
     pub(crate) stop_order: i8,
+}
+
+impl LocalActorGroup {
+    /// Whether this is a system.init group.
+    pub fn is_init(&self) -> bool {
+        self.addr.node_no_group_no() == SYSTEM_INIT_GROUP_NO as u32
+    }
 }
 
 /// Represents a connection between two groups.
@@ -178,6 +186,39 @@ impl Topology {
             entry,
             demux: RefCell::new(Demux::default()),
         }
+    }
+
+    pub(crate) fn mount_init(&self, blueprint: Blueprint) -> Addr {
+        let group_no =
+            GroupNo::new(SYSTEM_INIT_GROUP_NO, self.launch_id).expect("invalid group no");
+        let entry = self.book.vacant_entry(group_no);
+        let addr = entry.addr();
+
+        let ctx = Context::new(self.book.clone(), Demux::default()).with_group(addr);
+        let rt_manager = self.inner.read().rt_manager.clone();
+
+        let object = (blueprint.mount)(
+            ctx,
+            self.node_no,
+            self.launch_id,
+            SYSTEM_INIT_GROUP_NAME.into(),
+            rt_manager,
+        );
+        entry.insert(object);
+
+        {
+            let mut inner = self.inner.write();
+            inner.locals.push(LocalActorGroup {
+                addr,
+                name: SYSTEM_INIT_GROUP_NAME.into(),
+
+                is_entrypoint: false,
+                is_mounted: true,
+                stop_order: blueprint.stop_order,
+            });
+        }
+
+        addr
     }
 
     /// Returns an iterator over all mounted local groups.
@@ -539,7 +580,8 @@ cfg_network!({
                 nodes.rcu(|nodes| {
                     let mut nodes = (**nodes).clone();
 
-                    // We don't want to remove the node if it was re-registered by another handle.
+                    // We don't want to remove the node if it was re-registered
+                    // by another handle.
                     if nodes.get(&self.remote_group.0) == Some(&self.handle_addr) {
                         nodes.remove(&self.remote_group.0);
                     }

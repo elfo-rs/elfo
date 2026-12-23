@@ -83,7 +83,7 @@ async fn stealing() {
     responder.mount(responder_blueprint);
     thief.mount(thief_blueprint);
 
-    do_start(topology, false, |ctx, _| async move {
+    do_start(topology, false, move |ctx, _| async move {
         ctx.request_to(requester_addr, TestRequest).resolve().await
     })
     .await
@@ -166,7 +166,7 @@ async fn multiple_failures() {
     responder_6_succ.mount(success_blueprint(6));
     responder_7_fail.mount(failure_blueprint());
 
-    do_start(topology, false, |ctx, _| async move {
+    do_start(topology, false, move |ctx, _| async move {
         ctx.request_to(requester_addr, TestRequest).resolve().await
     })
     .await
