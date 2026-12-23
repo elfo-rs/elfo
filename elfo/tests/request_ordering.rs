@@ -9,7 +9,7 @@ use toml::toml;
 
 use elfo::{
     _priv::do_start,
-    Topology,
+    ResponseToken, Topology,
     config::AnyConfig,
     errors::RequestError,
     messages::Ping,
@@ -22,7 +22,7 @@ mod common;
 
 #[test]
 fn all_collects_responses() {
-    async fn requester(ctx: Context) {
+    async fn requester(mut ctx: Context) {
         let requests = ctx.pruned();
         let responses = [
             Response::Ok(42),
@@ -33,16 +33,20 @@ fn all_collects_responses() {
         for order in (0..responses.len()).permutations(responses.len()) {
             let scenario = format!("responses: {responses:?}, order: {order:?}");
             tracing::debug!(%scenario, "starting response order");
-            prepare_responses(&ctx, &responses).await;
+            let mut confirmations = prepare_responses(&mut ctx, &responses).await;
             let mut query =
                 std::pin::pin!(requests.request(Query(responses.len())).all().resolve());
             assert!(futures::poll!(&mut query).is_pending(), "{scenario}");
 
             for (step, &key) in order.iter().enumerate() {
-                ctx.request(MakeResponse(key))
-                    .resolve()
-                    .await
-                    .expect(&scenario);
+                make_response(
+                    &ctx,
+                    key,
+                    confirmations[key].take().unwrap(),
+                    responses[key],
+                    &scenario,
+                )
+                .await;
                 // The request must remain pending until all actors respond.
                 if step < order.len() - 1 {
                     assert!(
@@ -66,7 +70,7 @@ fn all_collects_responses() {
 
 #[test]
 fn any_returns_first_success() {
-    async fn requester(ctx: Context) {
+    async fn requester(mut ctx: Context) {
         let requests = ctx.pruned();
         let responses = [
             Response::Ok(42),
@@ -77,7 +81,7 @@ fn any_returns_first_success() {
         for order in (0..responses.len()).permutations(responses.len()) {
             let scenario = format!("responses: {responses:?}, order: {order:?}");
             tracing::debug!(%scenario, "starting response order");
-            prepare_responses(&ctx, &responses).await;
+            let mut confirmations = prepare_responses(&mut ctx, &responses).await;
             let mut query = std::pin::pin!(requests.request(Query(responses.len())).resolve());
             assert!(futures::poll!(&mut query).is_pending(), "{scenario}");
             let first_ok = order
@@ -86,10 +90,14 @@ fn any_returns_first_success() {
                 .unwrap();
 
             for (step, &key) in order.iter().enumerate() {
-                ctx.request(MakeResponse(key))
-                    .resolve()
-                    .await
-                    .expect(&scenario);
+                make_response(
+                    &ctx,
+                    key,
+                    confirmations[key].take().unwrap(),
+                    responses[key],
+                    &scenario,
+                )
+                .await;
                 if step < first_ok {
                     assert!(
                         futures::poll!(&mut query).is_pending(),
@@ -111,7 +119,7 @@ fn any_returns_first_success() {
 
 #[test]
 fn any_waits_for_all_errors() {
-    async fn requester(ctx: Context) {
+    async fn requester(mut ctx: Context) {
         let requests = ctx.pruned();
         for (responses, expected) in [
             ([Response::Ignore, Response::Ignore], Response::Ignore),
@@ -121,15 +129,19 @@ fn any_waits_for_all_errors() {
             for order in (0..responses.len()).permutations(responses.len()) {
                 let scenario = format!("responses: {responses:?}, order: {order:?}");
                 tracing::debug!(%scenario, "starting response order");
-                prepare_responses(&ctx, &responses).await;
+                let mut confirmations = prepare_responses(&mut ctx, &responses).await;
                 let mut query = std::pin::pin!(requests.request(Query(responses.len())).resolve());
                 assert!(futures::poll!(&mut query).is_pending(), "{scenario}");
 
                 for (step, &key) in order.iter().enumerate() {
-                    ctx.request(MakeResponse(key))
-                        .resolve()
-                        .await
-                        .expect(&scenario);
+                    make_response(
+                        &ctx,
+                        key,
+                        confirmations[key].take().unwrap(),
+                        responses[key],
+                        &scenario,
+                    )
+                    .await;
                     if step < order.len() - 1 {
                         assert!(
                             futures::poll!(&mut query).is_pending(),
@@ -162,21 +174,59 @@ struct Query(usize);
 #[message(ret = ())]
 struct MakeResponse(usize);
 #[message(ret = ())]
+struct ConfirmResponse;
+#[message(ret = ())]
 struct PrepareResponse(usize, Response);
 
-async fn prepare_responses(ctx: &Context, responses: &[Response]) {
+async fn prepare_responses(
+    ctx: &mut Context,
+    responses: &[Response],
+) -> Vec<Option<ResponseToken<ConfirmResponse>>> {
+    let mut confirmations = Vec::new();
     for (key, &response) in responses.iter().enumerate() {
         ctx.request(PrepareResponse(key, response))
             .resolve()
             .await
             .unwrap();
+        let (ConfirmResponse, token) = extract_request(ctx.recv().await.unwrap());
+        confirmations.push(Some(token));
+    }
+    confirmations
+}
+
+async fn make_response(
+    ctx: &Context,
+    key: usize,
+    confirmation: ResponseToken<ConfirmResponse>,
+    response: Response,
+    scenario: &str,
+) {
+    // Queue the acknowledgment after Query before allowing the actor to proceed.
+    let mut command = std::pin::pin!(ctx.request(MakeResponse(key)).resolve());
+    assert!(futures::poll!(&mut command).is_pending(), "{scenario}");
+    ctx.respond(confirmation, ());
+    let result = command.await;
+    if matches!(response, Response::Err) {
+        // Mailbox cleanup fails Query before this acknowledgment on the same flow.
+        assert!(matches!(result, Err(RequestError::Failed)), "{scenario}");
+    } else {
+        result.expect(scenario);
     }
 }
 
 async fn responder(mut ctx: Context<(), usize>) {
     while let Some(prepare) = ctx.recv().await {
+        let requester = prepare.sender();
         let (PrepareResponse(_, response), command) = extract_request(prepare);
         ctx.respond(command, ());
+        ctx.request_to(requester, ConfirmResponse)
+            .resolve()
+            .await
+            .unwrap();
+        if matches!(response, Response::Err) {
+            // Terminate with Query unread so mailbox cleanup reports Failed.
+            return;
+        }
 
         let request = ctx.recv().await.unwrap();
         assert!(request.is::<Query>());
@@ -191,8 +241,7 @@ async fn responder(mut ctx: Context<(), usize>) {
                 let (Query(_), token) = extract_request(request);
                 drop(token);
             }
-            // Drop the envelope without extracting the token to produce `Failed`.
-            Response::Err => drop(request),
+            Response::Err => unreachable!(),
         }
         // The acknowledgment follows the query response.
         ctx.respond(command, ());
